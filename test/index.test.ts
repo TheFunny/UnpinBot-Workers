@@ -34,21 +34,48 @@ describe("endpoint gates", () => {
 
   it("never lets an unset secret authenticate", async () => {
     const bare = env({
+      TELOXIDE_TOKEN: undefined as unknown as string,
       WEBHOOK_SECRET: undefined as unknown as string,
       ADMIN_KEY: undefined as unknown as string,
     });
     const tg = await worker.fetch(req("/tg"), bare);
     expect(tg.status).toBe(401);
     // An unauthenticated probe is refused like any wrong key and told
-    // nothing: a 500 naming the unset secret was a configuration oracle.
+    // nothing: a 500 naming the unset secret was a configuration oracle,
+    // and eager Bot construction threw "Empty token!" before the key gate.
     const reg = await worker.fetch(req("/register"), bare);
     expect(reg.status).toBe(403);
-    expect(await reg.text()).not.toContain("ADMIN_KEY");
+    const regText = await reg.text();
+    expect(regText).not.toContain("ADMIN_KEY");
+    expect(regText).not.toContain("TELOXIDE_TOKEN");
+
+    // Empty-string secrets behave the same as undefined.
+    const emptyToken = env({ TELOXIDE_TOKEN: "" });
+    expect((await worker.fetch(req("/register"), emptyToken)).status).toBe(403);
+
+    // An authenticated /tg call with missing or empty TELOXIDE_TOKEN returns 503
+    // instead of throwing from new Bot("").
+    const tgMissingToken = await worker.fetch(
+      req("/tg", { "X-Telegram-Bot-Api-Secret-Token": "hook" }),
+      env({ TELOXIDE_TOKEN: undefined as unknown as string }),
+    );
+    expect(tgMissingToken.status).toBe(503);
+    const tgEmptyToken = await worker.fetch(
+      req("/tg", { "X-Telegram-Bot-Api-Secret-Token": "hook" }),
+      emptyToken,
+    );
+    expect(tgEmptyToken.status).toBe(503);
+
     // The operator who does hold the key still gets the setup error.
-    const unhooked = env({ WEBHOOK_SECRET: undefined as unknown as string });
+    const unhooked = env({
+      TELOXIDE_TOKEN: "",
+      WEBHOOK_SECRET: undefined as unknown as string,
+    });
     const keyed = await worker.fetch(req("/register", { "X-Register-Key": "adm" }), unhooked);
     expect(keyed.status).toBe(500);
-    expect(await keyed.text()).toContain("WEBHOOK_SECRET is not set");
+    const keyedText = await keyed.text();
+    expect(keyedText).toContain("TELOXIDE_TOKEN is not set");
+    expect(keyedText).toContain("WEBHOOK_SECRET is not set");
   });
 
   it("404s everything else", async () => {

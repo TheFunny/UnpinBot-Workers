@@ -9,6 +9,7 @@ import { ensureTable, importChats } from "./state";
 import { ALL, resolve } from "./i18n";
 import type { Lang } from "./i18n";
 import type { UnpinBot } from "./bot";
+import { withRetry } from "./unpin";
 
 /** Ceiling on one state import. Every imported id costs one D1 query, and
  * a Worker invocation gets 50 subrequests on the Free plan (1000 on
@@ -31,15 +32,15 @@ const MAX_IMPORT = 30;
 export async function handleRegister(
   request: Request,
   env: Env,
-  unpin: UnpinBot,
+  getUnpin: () => UnpinBot,
 ): Promise<Response> {
   // The key first, always: an unauthenticated caller learns nothing about
   // this deployment — not even which secrets are set. keysMatch fails
   // closed, so an unset ADMIN_KEY answers 403 exactly like a wrong key,
   // and the log line below is the only place the difference is recorded.
   const key = request.headers.get("X-Register-Key") ?? "";
-  if (!keysMatch(key, env.ADMIN_KEY)) {
-    if (env.ADMIN_KEY === undefined) {
+  if (!(await keysMatch(key, env.ADMIN_KEY))) {
+    if (!env.ADMIN_KEY) {
       console.error("ADMIN_KEY is not set; run: wrangler secret put ADMIN_KEY");
     }
     return new Response("Forbidden", { status: 403 });
@@ -50,7 +51,7 @@ export async function handleRegister(
   // from this list — the gate above has already proved it is set.
   const missing: string[] = [];
   for (const name of ["TELOXIDE_TOKEN", "WEBHOOK_SECRET"] as const) {
-    if (env[name] === undefined) missing.push(name);
+    if (!env[name]) missing.push(name);
   }
   if (missing.length > 0) {
     return Response.json(
@@ -83,7 +84,7 @@ export async function handleRegister(
   const failures: string[] = [];
   const step = async (name: string, fn: () => Promise<unknown>): Promise<void> => {
     try {
-      await fn();
+      await withRetry(fn);
     } catch (err) {
       failures.push(`${name}: ${err}`);
     }
@@ -96,8 +97,11 @@ export async function handleRegister(
     await ensureTable(env.DB);
     const body = (await request.text()).trim();
     if (body.length > 0) {
-      const parsed = JSON.parse(body) as { enabled_chats?: unknown };
-      const listed = parsed.enabled_chats;
+      const parsed: unknown = JSON.parse(body);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("request body must be a JSON object");
+      }
+      const listed = (parsed as { enabled_chats?: unknown }).enabled_chats;
       // A body without the field is a no-op; one that has it as something
       // other than a list is the wrong file, and importing zero ids while
       // reporting success is the worst answer we could give the operator.
@@ -113,7 +117,7 @@ export async function handleRegister(
       }
       if (chatIds.length > MAX_IMPORT) {
         throw new Error(
-          `enabled_chats holds ${chatIds.length} ids, over the ${MAX_IMPORT} limit; import them in batches`,
+          `enabled_chats holds ${chatIds.length} ids, over the ${MAX_IMPORT} limit; import via wrangler d1 execute`,
         );
       }
       await importChats(env.DB, chatIds);
@@ -122,7 +126,14 @@ export async function handleRegister(
   } catch (err) {
     report.storage = String(err);
     failures.push(`storage: ${err}`);
+    // Abort before setWebhook (and any ?drop_pending=1 queue discard) so a
+    // failed table creation or state import never activates a broken webhook.
+    return respond(report, failures, null);
   }
+
+  // Build the Bot only after auth, secrets, and storage have succeeded so
+  // unauthenticated or misconfigured calls never instantiate a Bot early.
+  const unpin = getUnpin();
 
   // getMe next: every step below needs the same reachable, valid token, so
   // a failure here is reported alone rather than as six identical ones.
@@ -223,9 +234,9 @@ export async function handleRegister(
       }),
     );
     // The catalogs carry no short string, so the long description goes out
-    // as the short one too — both stay well inside the 512-character limit.
-    // A dedicated `short_description` key is the fix if either catalog ever
-    // outgrows that.
+    // as the short one too — both stay within setMyShortDescription's
+    // 120-character limit (setMyDescription allows 512). A dedicated
+    // `short_description` key is the fix if either catalog ever outgrows 120.
     await step(`setMyShortDescription(${label})`, () =>
       unpin.bot.api.setMyShortDescription(lang.description, {
         language_code: code,

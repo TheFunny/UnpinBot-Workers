@@ -17,8 +17,8 @@ export interface UnpinBot {
   ensureInit(): Promise<void>;
 }
 
-export function createBot(env: Env): UnpinBot {
-  const bot = new Bot(env.TELOXIDE_TOKEN);
+export function createBot(token: string, getEnv: () => Env): UnpinBot {
+  const bot = new Bot(token);
 
   let init: Promise<void> | null = null;
   const ensureInit = async (): Promise<void> => {
@@ -34,7 +34,7 @@ export function createBot(env: Env): UnpinBot {
   // Branch order mirrors build_handler() in the Rust release: auto-unpin
   // first (a channel post whose text is a command still unpins), then chat
   // migration, then fall through to the command handlers.
-  bot.on("message", (ctx, next) => routeMessage(ctx, env, next));
+  bot.on("message", (ctx, next) => routeMessage(ctx, getEnv(), next));
 
   const command = (
     name: string,
@@ -43,7 +43,7 @@ export function createBot(env: Env): UnpinBot {
     bot.command(name, async (ctx) => {
       const lang = resolve(ctx.from?.language_code);
       console.log(`command /${name} from user ${ctx.from?.id ?? "<anon>"} in chat ${ctx.chatId}`);
-      await fn(ctx, lang, env);
+      await fn(ctx, lang, getEnv());
     });
   };
   command("start", start);
@@ -51,7 +51,7 @@ export function createBot(env: Env): UnpinBot {
   command("enable", enable);
   command("disable", disable);
 
-  bot.on("my_chat_member", (ctx) => myChatMember(ctx, env));
+  bot.on("my_chat_member", (ctx) => myChatMember(ctx, getEnv()));
 
   // Handler failures are logged and answered with 200: the update is
   // spent, and withRetry already exhausted the transient budget inside

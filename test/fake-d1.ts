@@ -12,12 +12,16 @@ export interface FakeD1 {
   /** How many reads fail like an overloaded database before one answers —
    * the transient case the retry budget is there for. */
   failReads: number;
+  /** How many writes (INSERT/DELETE) fail like an overloaded database before
+   * one answers. */
+  failWrites: number;
 }
 
 export function fakeD1(): FakeD1 {
   const rows = new Set<number>();
   const fake: FakeD1 = {
     failReads: 0,
+    failWrites: 0,
     rows,
     statements: [],
     failInserts: false,
@@ -44,6 +48,10 @@ export function fakeD1(): FakeD1 {
       if (sql.startsWith("CREATE")) return result(0);
       if (sql.startsWith("INSERT OR IGNORE")) {
         if (fake.failInserts) throw new Error("D1_ERROR: I/O error");
+        if (fake.failWrites > 0) {
+          fake.failWrites -= 1;
+          throw new Error("D1_ERROR: overloaded");
+        }
         const id = params[0];
         if (id === undefined) throw new Error("fakeD1: INSERT without id");
         if (rows.has(id)) return result(0);
@@ -51,6 +59,10 @@ export function fakeD1(): FakeD1 {
         return result(1);
       }
       if (sql.startsWith("DELETE")) {
+        if (fake.failWrites > 0) {
+          fake.failWrites -= 1;
+          throw new Error("D1_ERROR: overloaded");
+        }
         const id = params[0];
         if (id === undefined) throw new Error("fakeD1: DELETE without id");
         return result(rows.delete(id) ? 1 : 0);

@@ -148,6 +148,23 @@ describe("withRetry", () => {
     await expect(t.p).resolves.toBe("ok");
   });
 
+  it("retries HttpError transport failures", async () => {
+    let calls = 0;
+    const t = tracked(
+      withRetry(async () => {
+        calls++;
+        if (calls === 1) {
+          throw new HttpError("Network request failed", new Error("Network connection lost."));
+        }
+        return "ok";
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls).toBe(2);
+    expect(t.isDone()).toBe(true);
+    await expect(t.p).resolves.toBe("ok");
+  });
+
   it("waits out a pause longer than the webhook budget rather than capping it", async () => {
     // The uncapped sleep is the mechanism that saves the post: it overruns
     // webhookCallback's 30 s timeout, which answers 5xx, so Telegram
@@ -174,19 +191,22 @@ describe("withRetry", () => {
 });
 
 describe("transientFailure", () => {
-  it("treats 429s, gateway descriptions, and a lost connection as transient", () => {
+  it("treats 429s, 5xx/gateway, HttpError, and D1/network errors as transient", () => {
     expect(transientFailure(flood())).toBe(true);
     expect(transientFailure(apiError("Bad Gateway"))).toBe(true);
+    expect(transientFailure(apiError("Server Error", 502))).toBe(true);
     expect(transientFailure(apiError("Bad Request: Internal Server Error"))).toBe(true);
-    // What workerd actually throws for a dead connection — a plain Error,
-    // not undici's TypeError. Measured against a local workerd.
+    expect(
+      transientFailure(
+        new HttpError("Network request failed", new Error("Network connection lost.")),
+      ),
+    ).toBe(true);
     expect(transientFailure(new Error("Network connection lost."))).toBe(true);
     expect(transientFailure(new Error("internal error; reference = abc"))).toBe(true);
   });
 
-  it("treats ordinary Bot API errors and raw HTTP failures as permanent", () => {
+  it("treats ordinary 4xx Bot API errors as permanent", () => {
     expect(transientFailure(apiError("Bad Request: nope"))).toBe(false);
-    expect(transientFailure(new HttpError("502", new Error("bad")))).toBe(false);
   });
 
   it("does not repeat the exception types only a bug in this worker throws", () => {

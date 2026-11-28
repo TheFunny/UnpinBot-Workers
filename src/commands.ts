@@ -49,10 +49,15 @@ async function ensureGroup(ctx: Context, lang: Lang): Promise<boolean> {
 
 /** Rejects non-admin callers. A `sender_chat` equal to the chat is an
  * anonymous group admin — there is no real user to look up, so it passes;
- * a message without a sender (`from`) is treated as not-admin. */
+ * any other `sender_chat` is a user posting as a channel, which is not a
+ * group administrator; a message without a sender (`from`) is also rejected. */
 async function ensureCallerAdmin(ctx: Context, lang: Lang): Promise<boolean> {
   const msg = ctx.message!;
-  if (msg.sender_chat?.id === msg.chat.id) return true;
+  if (msg.sender_chat !== undefined) {
+    if (msg.sender_chat.id === msg.chat.id) return true;
+    await reply(ctx, lang.error.not_admin);
+    return false;
+  }
   const from = msg.from;
   if (from === undefined) {
     await reply(ctx, lang.error.not_admin);

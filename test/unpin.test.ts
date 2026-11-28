@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   autoUnpin,
   botCanUnpin,
+  chatMigrated,
   classify,
   isAutomaticForward,
   isPrivileged,
@@ -176,9 +177,12 @@ describe("botCanUnpin", () => {
     expect(botCanUnpin(group, regular(), true)).toBe(false);
   });
 
-  it("other chat types are never unpinnable", () => {
+  it("other chat types are never unpinnable, even as creator", () => {
+    const owner = member({ status: "creator" });
     expect(botCanUnpin(chat("private"), admin(true), true)).toBe(false);
     expect(botCanUnpin(chat("channel"), admin(true), true)).toBe(false);
+    expect(botCanUnpin(chat("private"), owner, true)).toBe(false);
+    expect(botCanUnpin(chat("channel"), owner, true)).toBe(false);
   });
 
   it("the owner holds the right without an admin record or a default", () => {
@@ -315,6 +319,39 @@ describe("auto-unpin", () => {
     expect(rows.has(NEW_ID)).toBe(true);
     expect(rows.has(-1003)).toBe(false);
   });
+
+  it("disables the chat when unpin reports missing rights or chat gone", async () => {
+    for (const desc of [
+      "Bad Request: not enough rights to manage pinned messages in the chat",
+      "Bad Request: chat not found",
+    ]) {
+      const { db, rows } = fakeD1();
+      await insert(db, OLD_ID);
+      const { ctx } = forwardIn(OLD_ID, [apiError(desc)]);
+      await autoUnpin(ctx, { DB: db } as unknown as Env);
+      expect(rows.has(OLD_ID), desc).toBe(false);
+    }
+  });
+});
+
+describe("chat migration retry", () => {
+  it("retries transient D1 write failures when migrating state", async () => {
+    vi.useFakeTimers();
+    const fake = fakeD1();
+    await insert(fake.db, -500);
+    fake.failWrites = 2;
+    const ctx = {
+      message: message(
+        `{"chat":{"id":-1001555,"title":"t","type":"supergroup"},
+          "date":1,"message_id":1,"migrate_from_chat_id":-500}`,
+      ),
+    } as unknown as Context;
+    const pending = chatMigrated(ctx, { DB: fake.db } as unknown as Env);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await pending;
+    expect(fake.rows.has(-500)).toBe(false);
+    expect(fake.rows.has(-1001555)).toBe(true);
+  });
 });
 
 describe("the bot's own rights changing", () => {
@@ -396,6 +433,29 @@ describe("the bot's own rights changing", () => {
     await myChatMember(ctx, { DB: db } as unknown as Env);
     expect(getChat).not.toHaveBeenCalled();
     expect(rows.has(CHAT_ID)).toBe(false);
+    expect(sendMessage.mock.calls).toEqual([[CHAT_ID, en.error.rights_revoked]]);
+  });
+
+  it("disables a basic group when demoted to regular member without calling getChat", async () => {
+    const { db, rows } = fakeD1();
+    await insert(db, CHAT_ID);
+    const { ctx, sendMessage, getChat } = rightsChanged("group", regular());
+    await myChatMember(ctx, { DB: db } as unknown as Env);
+    expect(getChat).not.toHaveBeenCalled();
+    expect(rows.has(CHAT_ID)).toBe(false);
+    expect(sendMessage.mock.calls).toEqual([[CHAT_ID, en.error.rights_revoked]]);
+  });
+
+  it("retries transient D1 write failures when disabling on rights change", async () => {
+    vi.useFakeTimers();
+    const fake = fakeD1();
+    await insert(fake.db, CHAT_ID);
+    fake.failWrites = 2;
+    const { ctx, sendMessage } = rightsChanged("supergroup", admin(false));
+    const pending = myChatMember(ctx, { DB: fake.db } as unknown as Env);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await pending;
+    expect(fake.rows.has(CHAT_ID)).toBe(false);
     expect(sendMessage.mock.calls).toEqual([[CHAT_ID, en.error.rights_revoked]]);
   });
 });

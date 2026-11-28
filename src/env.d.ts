@@ -1,6 +1,7 @@
-// Secrets come from `wrangler secret put` (or .dev.vars locally), so the
-// generated worker-configuration.d.ts never contains them. This global
-// interface merges with the generated `interface Env`.
+// Secrets come from `wrangler secret put` (or .dev.vars locally);
+// worker-configuration.d.ts only includes them when .dev.vars exists
+// during `wrangler types`, so this global interface merges with `Env` to
+// keep them typed on a clean checkout.
 
 interface Env {
   /** Bot token from @BotFather. */

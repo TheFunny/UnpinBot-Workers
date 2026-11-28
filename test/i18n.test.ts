@@ -28,6 +28,15 @@ describe("embedded catalogs", () => {
   it("declares exactly the shipped language list", () => {
     expect(ALL.map(([code]) => code)).toEqual(["en", "zh"]);
   });
+
+  it("fits Telegram Bot API profile and command description limits", () => {
+    for (const [code, lang] of ALL) {
+      expect(lang.description.length, `${code}:description`).toBeLessThanOrEqual(120);
+      for (const [cmd, desc] of Object.entries(lang.cmd)) {
+        expect(desc.length, `${code}:cmd.${cmd}`).toBeLessThanOrEqual(256);
+      }
+    }
+  });
 });
 
 describe("resolve", () => {

@@ -52,6 +52,11 @@ describe("enabled-chat state", () => {
     // Old id absent: nothing happens, the candidate new id stays untouched.
     expect(await replace(db, 1, 3)).toBe(false);
     expect(rows.has(3)).toBe(false);
+    // Same id: preserves the enabled row when present, no-ops when absent.
+    expect(await replace(db, 2, 2)).toBe(true);
+    expect(rows.has(2)).toBe(true);
+    expect(await replace(db, 3, 3)).toBe(false);
+    expect(rows.has(3)).toBe(false);
   });
 
   it("a failed insert leaves the state untouched", async () => {

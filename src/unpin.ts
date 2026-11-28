@@ -41,21 +41,19 @@ const ERR_CHAT_NOT_FOUND = "Bad Request: chat not found";
 const ERR_NOOP_UNPIN = ["Bad Request: MESSAGE_ID_INVALID", "message to unpin not found"];
 
 /** Whether repeating the exact same request could succeed: a flood-wait
- * (429), a Telegram gateway failure — or a fetch that never reached
- * Telegram. A Bot API error saying nothing transient, and a non-Bot-API
- * HTTP response, return false.
+ * (429), a 5xx or gateway Bot API error, an `HttpError` (how grammY wraps
+ * every failed `fetch()` — including workerd's "Network connection lost."
+ * and non-JSON gateway responses), or a transient D1 `Error`.
  *
- * The two are separated by the error class, measured against a local
- * workerd: a dropped connection arrives as a *plain* Error — "Network
- * connection lost." on a refused port, "internal error; reference = …"
- * on a bad host — never a TypeError, and with no cause. So the types that
- * only a mistake in this worker can throw are the ones not repeated. */
+ * JavaScript bug error types (TypeError, ReferenceError, RangeError,
+ * SyntaxError) and non-Error throws return false so worker bugs fail fast
+ * instead of hiding behind retries. */
 export function transientFailure(err: unknown): boolean {
   if (err instanceof GrammyError) {
-    if (err.error_code === 429) return true;
+    if (err.error_code === 429 || err.error_code >= 500) return true;
     return TRANSIENT_API_ERRORS.some((s) => err.description.includes(s));
   }
-  if (err instanceof HttpError) return false;
+  if (err instanceof HttpError) return true;
   if (!(err instanceof Error)) return false;
   return !(
     err instanceof TypeError ||
@@ -134,6 +132,7 @@ export function isPrivileged(member: ChatMember): boolean {
 /** Whether the bot itself can unpin in `chat`, given its membership there
  * and — consulted for basic groups only — the chat's default pin permission. */
 export function botCanUnpin(chat: Chat, member: ChatMember, defaultCanPin: boolean): boolean {
+  if (chat.type !== "supergroup" && chat.type !== "group") return false;
   // A creator holds every right implicitly, and needs no default
   // permission: reading the admin record as if the bot were an ordinary
   // administrator answers false where Telegram would answer yes — which
@@ -142,12 +141,9 @@ export function botCanUnpin(chat: Chat, member: ChatMember, defaultCanPin: boole
   if (chat.type === "supergroup") {
     return member.status === "administrator" && member.can_pin_messages === true;
   }
-  if (chat.type === "group") {
-    // An administrator bot in a basic group carries no can_pin_messages of
-    // its own, so the right lives in the chat's default permissions.
-    return member.status === "administrator" && defaultCanPin;
-  }
-  return false;
+  // An administrator bot in a basic group carries no can_pin_messages of
+  // its own, so the right lives in the chat's default permissions.
+  return member.status === "administrator" && defaultCanPin;
 }
 
 /** The default member permission to pin when `chat` is a basic group —
@@ -216,18 +212,18 @@ async function unpinWithRetry(
   for (;;) {
     try {
       await withRetry(() => ctx.api.unpinChatMessage(target, messageId));
-      console.info(`unpinned message ${messageId} in chat ${chatId}`);
+      console.info(`unpinned message ${messageId} in chat ${target}`);
       return;
     } catch (err) {
       const failure = classify(err);
       if (failure.kind === "migrated") {
         if (migrated) {
-          console.error(`chat ${chatId} migrated twice; giving up`);
+          console.error(`chat ${target} migrated twice; giving up`);
           return;
         }
-        console.info(`chat ${chatId} migrated to ${failure.newId}; migrating state`);
+        console.info(`chat ${target} migrated to ${failure.newId}; migrating state`);
         try {
-          const moved = await state.replace(env.DB, target, failure.newId);
+          const moved = await withRetry(() => state.replace(env.DB, target, failure.newId));
           if (moved) {
             console.info(`enabled state migrated ${target} -> ${failure.newId}`);
           } else {
@@ -241,18 +237,30 @@ async function unpinWithRetry(
         continue;
       }
       if (failure.kind === "noRights") {
-        console.warn(`bot lacks pin rights in chat ${chatId}; re-run /enable after granting them`);
+        try {
+          await withRetry(() => state.remove(env.DB, target));
+        } catch (e) {
+          console.error(`failed to persist disable for chat ${target}: ${e}`);
+        }
+        console.warn(
+          `bot lacks pin rights in chat ${target}; disabled — re-run /enable after granting them`,
+        );
         return;
       }
       if (failure.kind === "chatGone") {
-        console.warn(`chat ${chatId} not found while unpinning`);
+        try {
+          await withRetry(() => state.remove(env.DB, target));
+        } catch (e) {
+          console.error(`failed to persist disable for chat ${target}: ${e}`);
+        }
+        console.warn(`chat ${target} not found while unpinning; disabled`);
         return;
       }
       if (failure.kind === "alreadyDone") {
-        console.debug(`message ${messageId} in chat ${chatId} is not pinned`);
+        console.debug(`message ${messageId} in chat ${target} is not pinned`);
         return;
       }
-      console.error(`unpin failed in chat ${chatId}: ${err}`);
+      console.error(`unpin failed in chat ${target}: ${err}`);
       return;
     }
   }
@@ -264,7 +272,7 @@ export async function chatMigrated(ctx: Context, env: Env): Promise<void> {
   if (pair === null) return; // the router filtered on the same condition
   const [oldId, newId] = pair;
   try {
-    const moved = await state.replace(env.DB, oldId, newId);
+    const moved = await withRetry(() => state.replace(env.DB, oldId, newId));
     if (moved) {
       console.info(`chat ${oldId} upgraded to ${newId}; migrating enabled state`);
     } else {
@@ -289,27 +297,21 @@ export async function myChatMember(ctx: Context, env: Env): Promise<void> {
   // right was revoked.
   if (!(await withRetry(() => state.has(env.DB, chatId)))) return;
   const member = upd.new_chat_member;
-  let canUnpin: boolean;
-  if (member.status === "left" || member.status === "kicked") {
-    // The rights question answers itself — and for a basic group the
-    // getChat below would now fail permanently, which must not be mistaken
-    // for a transient error.
-    canUnpin = false;
-  } else {
-    let defaultCanPin = false;
-    if (upd.chat.type === "group") {
-      try {
-        defaultCanPin = await basicGroupCanPin(ctx, upd.chat);
-      } catch (err) {
-        console.warn(`getChat failed for chat ${chatId} on rights change: ${err}`);
-        return; // a transient failure must not flip state
-      }
+  let defaultCanPin = false;
+  // Only an administrator in a basic group depends on the chat's default
+  // permissions; left/kicked/member/restricted already cannot unpin, so a
+  // getChat call there would be both unnecessary and a failure hazard.
+  if (upd.chat.type === "group" && member.status === "administrator") {
+    try {
+      defaultCanPin = await basicGroupCanPin(ctx, upd.chat);
+    } catch (err) {
+      console.warn(`getChat failed for chat ${chatId} on rights change: ${err}`);
+      return; // a transient failure must not flip state
     }
-    canUnpin = botCanUnpin(upd.chat, member, defaultCanPin);
   }
-  if (canUnpin) return;
+  if (botCanUnpin(upd.chat, member, defaultCanPin)) return;
   try {
-    if (!(await state.remove(env.DB, chatId))) return;
+    if (!(await withRetry(() => state.remove(env.DB, chatId)))) return;
   } catch (err) {
     console.error(`failed to persist disable for chat ${chatId}: ${err}`);
     return;

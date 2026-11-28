@@ -46,6 +46,7 @@ export async function remove(db: D1Database, chatId: number): Promise<boolean> {
  * a saved round trip for a subtler statement to preserve the same answer. */
 export async function replace(db: D1Database, oldId: number, newId: number): Promise<boolean> {
   if (!(await has(db, oldId))) return false;
+  if (oldId === newId) return true;
   await db.batch([db.prepare(INSERT_OR_IGNORE).bind(newId), db.prepare(DELETE).bind(oldId)]);
   return true;
 }

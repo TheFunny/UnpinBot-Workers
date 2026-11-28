@@ -209,6 +209,15 @@ describe("/enable", () => {
     });
     expect(replies).toEqual([lang.error.require_rights]);
   });
+
+  it("rejects a caller posting as another channel (Send as Channel)", async () => {
+    const { replies, fake } = await run(enable, {
+      senderChatId: -1009999,
+      getChatMemberError: apiError("Bad Request: user not found"),
+    });
+    expect(replies).toEqual([lang.error.not_admin]);
+    expect(fake.statements).toEqual([]);
+  });
 });
 
 describe("/disable", () => {

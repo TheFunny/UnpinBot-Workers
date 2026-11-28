@@ -7,24 +7,26 @@ import type { UnpinBot } from "./bot";
 import { handleRegister } from "./register";
 import { keysMatch } from "./secret";
 
-// One bot per isolate, cached on the token it is built from. Bindings and
-// secrets are immutable per version, so the token is the whole key. Nothing
-// promises the same `env` object across requests, and a miss here costs a
-// getMe round trip on every update — including the bot's own init cache.
-// The webhook handler is cached with it: it is a closure over that same
-// immutable env and over the Bot, so rebuilding it per request only reset
-// grammY's own init dedup (bot.init is cached inside the Bot regardless).
+// One bot per isolate, cached on the token and webhook secret it is built
+// from. Bindings can differ across requests (and DB wrappers may be recreated
+// per request), so `box.env` is refreshed on every hit while keeping the Bot
+// instance and its cached `getMe` identity intact.
 interface Boot {
   token: string;
+  secret: string;
+  box: { env: Env };
   unpin: UnpinBot;
   tg: (request: Request) => Promise<Response>;
 }
 let boot: Boot | null = null;
 function bootFor(env: Env): Boot {
-  if (boot === null || boot.token !== env.TELOXIDE_TOKEN) {
-    const unpin = createBot(env);
+  if (boot === null || boot.token !== env.TELOXIDE_TOKEN || boot.secret !== env.WEBHOOK_SECRET) {
+    const box = { env };
+    const unpin = createBot(env.TELOXIDE_TOKEN, () => box.env);
     boot = {
       token: env.TELOXIDE_TOKEN,
+      secret: env.WEBHOOK_SECRET,
+      box,
       unpin,
       tg: webhookCallback(unpin.bot, "cloudflare-mod", {
         secretToken: env.WEBHOOK_SECRET,
@@ -40,6 +42,8 @@ function bootFor(env: Env): Boot {
         timeoutMilliseconds: 30_000,
       }),
     };
+  } else {
+    boot.box.env = env;
   }
   return boot;
 }
@@ -52,14 +56,18 @@ export default {
       // Trust-boundary check first: wrong senders are rejected before any
       // Telegram round trip (grammY re-verifies the header downstream).
       const given = request.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
-      if (!keysMatch(given, env.WEBHOOK_SECRET)) {
-        if (env.WEBHOOK_SECRET === undefined) {
+      if (!(await keysMatch(given, env.WEBHOOK_SECRET))) {
+        if (!env.WEBHOOK_SECRET) {
           // keysMatch fails closed, so a 401 here with no header means the
           // secret was never set — say so instead of leaving an
           // unauthenticated loop that looks like a Telegram problem.
           console.error("WEBHOOK_SECRET is not set; run: wrangler secret put WEBHOOK_SECRET");
         }
         return new Response("Unauthorized", { status: 401 });
+      }
+      if (!env.TELOXIDE_TOKEN) {
+        console.error("TELOXIDE_TOKEN is not set; run: wrangler secret put TELOXIDE_TOKEN");
+        return new Response("Bot identity unavailable", { status: 503 });
       }
       // Built here, not above the routing: a 404 or a rejected sender must
       // not cost a Bot instance, and the trust boundary stays first.
@@ -77,7 +85,7 @@ export default {
     }
 
     if (pathname === "/register" && request.method === "POST") {
-      return handleRegister(request, env, bootFor(env).unpin);
+      return handleRegister(request, env, () => bootFor(env).unpin);
     }
 
     // Liveness only, deliberately: no Telegram round trip and no D1 read,
