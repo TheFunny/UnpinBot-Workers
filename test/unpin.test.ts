@@ -369,6 +369,32 @@ describe("auto-unpin", () => {
     expect(unpin).toHaveBeenCalledTimes(3);
     expect(rows.has(OLD_ID)).toBe(true);
   });
+
+  it("rethrows exhausted transient unpin failures so Telegram can redeliver", async () => {
+    vi.useFakeTimers();
+    const { db, rows } = fakeD1();
+    await insert(db, OLD_ID);
+    const { ctx, unpin } = forwardIn(OLD_ID, [
+      apiError("Bad Gateway"),
+      apiError("Bad Gateway"),
+      apiError("Bad Gateway"),
+    ]);
+    const pending = autoUnpin(ctx, { DB: db } as unknown as Env);
+    const rejection = expect(pending).rejects.toThrow("Bad Gateway");
+    await vi.advanceTimersByTimeAsync(1_500);
+    await rejection;
+    expect(unpin).toHaveBeenCalledTimes(3);
+    expect(rows.has(OLD_ID)).toBe(true);
+  });
+
+  it("swallows permanent unknown unpin errors without throwing", async () => {
+    const { db, rows } = fakeD1();
+    await insert(db, OLD_ID);
+    const { ctx, unpin } = forwardIn(OLD_ID, [apiError("Bad Request: nope")]);
+    await autoUnpin(ctx, { DB: db } as unknown as Env);
+    expect(unpin).toHaveBeenCalledTimes(1);
+    expect(rows.has(OLD_ID)).toBe(true);
+  });
 });
 
 describe("chat migration retry", () => {

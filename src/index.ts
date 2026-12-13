@@ -1,11 +1,12 @@
 //! Worker entry: webhook at POST /tg, one-shot setup at POST /register.
 
-import { webhookCallback } from "grammy";
+import { BotError, webhookCallback } from "grammy";
 
 import { createBot } from "./bot";
 import type { UnpinBot } from "./bot";
 import { handleRegister } from "./register";
 import { keysMatch } from "./secret";
+import { transientFailure } from "./unpin";
 
 // One bot per isolate, cached on the token and webhook secret it is built
 // from. Bindings can differ across requests (and DB wrappers may be recreated
@@ -81,7 +82,19 @@ export default {
         console.error(`getMe failed: ${err}`);
         return new Response("Bot identity unavailable", { status: 503 });
       }
-      return tg(request);
+      try {
+        return await tg(request);
+      } catch (err) {
+        const cause = err instanceof BotError ? err.error : err;
+        console.error("update handler error:", cause);
+        // Transient handler failures (exhausted retries on Telegram or D1)
+        // and webhook timeouts return 500 so Telegram redelivers the update;
+        // permanent errors return 200 to avoid an endless redelivery loop.
+        if (!(err instanceof BotError) || transientFailure(cause)) {
+          return new Response("Internal Server Error", { status: 500 });
+        }
+        return new Response("ok");
+      }
     }
 
     if (pathname === "/register" && request.method === "POST") {

@@ -7,7 +7,7 @@ import type { Context } from "grammy";
 import { disable, enable, help, start } from "./commands";
 import { resolve } from "./i18n";
 import type { Lang } from "./i18n";
-import { myChatMember, routeMessage } from "./unpin";
+import { myChatMember, routeMessage, transientFailure } from "./unpin";
 
 export interface UnpinBot {
   readonly bot: Bot;
@@ -53,15 +53,14 @@ export function createBot(token: string, getEnv: () => Env): UnpinBot {
 
   bot.on("my_chat_member", (ctx) => myChatMember(ctx, getEnv()));
 
-  // Handler failures are logged and answered with 200: the update is
-  // spent, and withRetry already exhausted the transient budget inside
-  // the handler. The one way an update comes back instead: a request
-  // that outruns the webhook timeout never reaches this handler, and
-  // answers 5xx so Telegram redelivers it (see the note on withRetry).
-  // The value is logged as its own argument, the way grammY's own handler
-  // does: interpolating it stringified whatever a middleware threw, and a
-  // throw of `undefined` logged as the string "undefined" — no trace.
-  bot.catch((err) => console.error("update handler error:", err.error));
+  // `bot.catch` is only invoked by long polling (`handleUpdates`); webhooks
+  // (`handleUpdate` via `webhookCallback`) throw `BotError` out to `index.ts`.
+  // Log the error as its own argument and rethrow transient failures to match
+  // the webhook redelivery semantics.
+  bot.catch((err) => {
+    console.error("update handler error:", err.error);
+    if (transientFailure(err.error)) throw err.error;
+  });
 
   return { bot, ensureInit };
 }

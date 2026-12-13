@@ -288,6 +288,9 @@ async function unpinWithRetry(
         return;
       }
       console.error(`unpin failed in chat ${target}: ${err}`);
+      // Rethrow exhausted transient failures so the webhook answers 500 and
+      // Telegram redelivers the update instead of leaving the post pinned.
+      if (transientFailure(err)) throw err;
       return;
     }
   }
