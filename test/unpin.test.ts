@@ -167,30 +167,30 @@ describe("privileged members", () => {
 describe("botCanUnpin", () => {
   it("supergroup requires the admin pin right", () => {
     const supergroup = chat("supergroup");
-    expect(botCanUnpin(supergroup, admin(true), false)).toBe(true);
-    expect(botCanUnpin(supergroup, admin(false), false)).toBe(false);
-    expect(botCanUnpin(supergroup, regular(), false)).toBe(false);
+    expect(botCanUnpin(supergroup, admin(true))).toBe(true);
+    expect(botCanUnpin(supergroup, admin(false))).toBe(false);
+    expect(botCanUnpin(supergroup, regular())).toBe(false);
   });
 
-  it("basic group requires the default pin permission", () => {
+  it("basic group grants all administrators pin rights unconditionally", () => {
     const group = chat("group");
-    expect(botCanUnpin(group, admin(false), true)).toBe(true);
-    expect(botCanUnpin(group, admin(false), false)).toBe(false);
-    expect(botCanUnpin(group, regular(), true)).toBe(false);
+    expect(botCanUnpin(group, admin(false))).toBe(true);
+    expect(botCanUnpin(group, admin(true))).toBe(true);
+    expect(botCanUnpin(group, regular())).toBe(false);
   });
 
   it("other chat types are never unpinnable, even as creator", () => {
     const owner = member({ status: "creator" });
-    expect(botCanUnpin(chat("private"), admin(true), true)).toBe(false);
-    expect(botCanUnpin(chat("channel"), admin(true), true)).toBe(false);
-    expect(botCanUnpin(chat("private"), owner, true)).toBe(false);
-    expect(botCanUnpin(chat("channel"), owner, true)).toBe(false);
+    expect(botCanUnpin(chat("private"), admin(true))).toBe(false);
+    expect(botCanUnpin(chat("channel"), admin(true))).toBe(false);
+    expect(botCanUnpin(chat("private"), owner)).toBe(false);
+    expect(botCanUnpin(chat("channel"), owner)).toBe(false);
   });
 
-  it("the owner holds the right without an admin record or a default", () => {
+  it("the owner holds the right without an admin record", () => {
     const owner = member({ status: "creator" });
-    expect(botCanUnpin(chat("supergroup"), owner, false)).toBe(true);
-    expect(botCanUnpin(chat("group"), owner, false)).toBe(true);
+    expect(botCanUnpin(chat("supergroup"), owner)).toBe(true);
+    expect(botCanUnpin(chat("group"), owner)).toBe(true);
   });
 });
 
@@ -500,6 +500,16 @@ describe("the bot's own rights changing", () => {
     expect(getChat).not.toHaveBeenCalled();
     expect(rows.has(CHAT_ID)).toBe(false);
     expect(sendMessage.mock.calls).toEqual([[CHAT_ID, en.error.rights_revoked]]);
+  });
+
+  it("keeps a basic group enabled while the bot remains an administrator without calling getChat", async () => {
+    const { db, rows } = fakeD1();
+    await insert(db, CHAT_ID);
+    const { ctx, sendMessage, getChat } = rightsChanged("group", admin(false));
+    await myChatMember(ctx, { DB: db } as unknown as Env);
+    expect(getChat).not.toHaveBeenCalled();
+    expect(rows.has(CHAT_ID)).toBe(true);
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it("disables a basic group when demoted to regular member without calling getChat", async () => {

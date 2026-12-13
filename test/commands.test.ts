@@ -164,15 +164,17 @@ describe("/enable", () => {
     expect(replies).toEqual([lang.error.require_rights]);
   });
 
-  it("reads the default pin right in a basic group", async () => {
+  it("enables a basic group for any administrator without consulting default member permissions", async () => {
     const allowed = await run(enable, {
       chat: chat("group"),
-      getChatPermissions: { can_pin_messages: true },
+      botMember: member("administrator", { can_pin_messages: false }),
+      getChatPermissions: { can_pin_messages: false },
     });
     expect(allowed.replies).toEqual([lang.enable]);
     const denied = await run(enable, {
       chat: chat("group"),
-      getChatPermissions: { can_pin_messages: false },
+      botMember: member("member"),
+      getChatPermissions: { can_pin_messages: true },
     });
     expect(denied.replies).toEqual([lang.error.require_rights]);
   });
@@ -185,13 +187,15 @@ describe("/enable", () => {
     expect(fake.statements).toEqual([]);
   });
 
-  it("does not flip state when the chat lookup fails", async () => {
+  it("does not flip state when the bot membership lookup fails transiently", async () => {
     // "Bad Gateway" is transient, so the lookup is retried before the
     // command gives up; the fake clock carries the backoff.
     vi.useFakeTimers();
     const pending = run(enable, {
       chat: chat("group"),
-      getChatError: apiError("Bad Gateway"),
+      from: undefined,
+      senderChatId: SUPERGROUP_ID,
+      getChatMemberError: apiError("Bad Gateway"),
     });
     await vi.advanceTimersByTimeAsync(1_500);
     const { replies, fake } = await pending;

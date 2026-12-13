@@ -137,31 +137,17 @@ export function isPrivileged(member: ChatMember): boolean {
   return member.status === "creator" || member.status === "administrator";
 }
 
-/** Whether the bot itself can unpin in `chat`, given its membership there
- * and — consulted for basic groups only — the chat's default pin permission. */
-export function botCanUnpin(chat: Chat, member: ChatMember, defaultCanPin: boolean): boolean {
+/** Whether the bot itself can unpin in `chat`, given its membership there. */
+export function botCanUnpin(chat: Chat, member: ChatMember): boolean {
   if (chat.type !== "supergroup" && chat.type !== "group") return false;
-  // A creator holds every right implicitly, and needs no default
-  // permission: reading the admin record as if the bot were an ordinary
-  // administrator answers false where Telegram would answer yes — which
-  // costs a /enable outright, and myChatMember turns into a removal.
+  // A creator holds every right implicitly.
   if (member.status === "creator") return true;
   if (chat.type === "supergroup") {
     return member.status === "administrator" && member.can_pin_messages === true;
   }
-  // An administrator bot in a basic group carries no can_pin_messages of
-  // its own, so the right lives in the chat's default permissions.
-  return member.status === "administrator" && defaultCanPin;
-}
-
-/** The default member permission to pin when `chat` is a basic group —
- * false without an API call for any other chat type. Retried like every
- * other Bot API call here: a transient failure would otherwise cost the
- * caller a /enable, or a my_chat_member update, outright. */
-export async function basicGroupCanPin(ctx: Context, chat: Chat): Promise<boolean> {
-  if (chat.type !== "group") return false;
-  const full = await withRetry(() => ctx.api.getChat(chat.id));
-  return full.permissions?.can_pin_messages === true;
+  // In a basic group, administrators hold all rights unconditionally; the
+  // chat's default member permissions do not restrict admins.
+  return member.status === "administrator";
 }
 
 /** What an `unpinChatMessage` failure means for unpinWithRetry — classified
@@ -328,19 +314,7 @@ export async function myChatMember(ctx: Context, env: Env): Promise<void> {
   // right was revoked.
   if (!(await withRetry(() => state.has(env.DB, chatId)))) return;
   const member = upd.new_chat_member;
-  let defaultCanPin = false;
-  // Only an administrator in a basic group depends on the chat's default
-  // permissions; left/kicked/member/restricted already cannot unpin, so a
-  // getChat call there would be both unnecessary and a failure hazard.
-  if (upd.chat.type === "group" && member.status === "administrator") {
-    try {
-      defaultCanPin = await basicGroupCanPin(ctx, upd.chat);
-    } catch (err) {
-      console.warn(`getChat failed for chat ${chatId} on rights change: ${err}`);
-      return; // a transient failure must not flip state
-    }
-  }
-  if (botCanUnpin(upd.chat, member, defaultCanPin)) return;
+  if (botCanUnpin(upd.chat, member)) return;
   try {
     if (!(await withRetry(() => state.remove(env.DB, chatId)))) return;
   } catch (err) {

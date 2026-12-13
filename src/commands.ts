@@ -6,7 +6,7 @@ import type { ChatMember } from "@grammyjs/types";
 
 import type { Lang } from "./i18n";
 import * as state from "./state";
-import { basicGroupCanPin, botCanUnpin, isPrivileged, withRetry } from "./unpin";
+import { botCanUnpin, isPrivileged, withRetry } from "./unpin";
 
 /** Replies to the triggering message so the answer reads in context in busy
  * groups; the message may be gone by the time we answer, which the
@@ -93,24 +93,15 @@ export async function enable(ctx: Context, lang: Lang, env: Env): Promise<void> 
   if (!(await ensureCallerAdmin(ctx, lang))) return;
 
   const chat = ctx.chat!;
-  // Two independent lookups, so they go out together instead of paying two
-  // round trips: the chat's default pin permission (basic groups only —
-  // supergroups carry the right on the bot's own admin record) and the
-  // bot's own membership. Both failures answer the same "try again later",
-  // so the log names both calls rather than guessing which one broke.
-  let defaultCanPin: boolean;
   let botMember: ChatMember;
   try {
-    [defaultCanPin, botMember] = await Promise.all([
-      chat.type === "group" ? basicGroupCanPin(ctx, chat) : false,
-      withRetry(() => ctx.api.getChatMember(chat.id, ctx.me.id)),
-    ]);
+    botMember = await withRetry(() => ctx.api.getChatMember(chat.id, ctx.me.id));
   } catch (err) {
-    console.error(`getChat/getChatMember(bot) failed in chat ${chat.id}: ${err}`);
+    console.error(`getChatMember(bot) failed in chat ${chat.id}: ${err}`);
     await reply(ctx, lang.error.retry_later);
     return;
   }
-  if (!botCanUnpin(chat, botMember, defaultCanPin)) {
+  if (!botCanUnpin(chat, botMember)) {
     console.info(`bot cannot unpin in chat ${chat.id} (missing rights); /enable rejected`);
     await reply(ctx, lang.error.require_rights);
     return;
