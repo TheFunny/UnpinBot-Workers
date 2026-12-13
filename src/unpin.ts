@@ -21,6 +21,12 @@ export const MAX_ATTEMPTS = 3;
  * costs a last wait, not no wait. */
 const BACKOFF_MS = [500, 1000];
 
+/** Backoff before retrying `message to unpin not found`: Telegram's
+ * automatic pin of an auto-forwarded channel post can land slightly after
+ * the webhook delivers the message, so we retry before treating it as
+ * already unpinned. */
+const NOT_PINNED_BACKOFF_MS = [1000, 2000];
+
 /** Bot API descriptions that mean "the same request may well succeed if
  * repeated": Telegram's own gateway and server failures. */
 const TRANSIENT_API_ERRORS = [
@@ -38,7 +44,8 @@ const ERR_NOT_ENOUGH_RIGHTS = [
   "Bad Request: not enough rights to manage pinned messages in the chat",
 ];
 const ERR_CHAT_NOT_FOUND = "Bad Request: chat not found";
-const ERR_NOOP_UNPIN = ["Bad Request: MESSAGE_ID_INVALID", "message to unpin not found"];
+const ERR_MESSAGE_ID_INVALID = "Bad Request: MESSAGE_ID_INVALID";
+const ERR_NOT_PINNED = "message to unpin not found";
 
 /** Whether repeating the exact same request could succeed: a flood-wait
  * (429), a 5xx or gateway Bot API error, an `HttpError` (how grammY wraps
@@ -162,6 +169,7 @@ export type UnpinFailure =
   | { kind: "migrated"; newId: number }
   | { kind: "noRights" }
   | { kind: "chatGone" }
+  | { kind: "notPinned" }
   | { kind: "alreadyDone" }
   | { kind: "fatal" };
 
@@ -175,9 +183,13 @@ export function classify(err: unknown): UnpinFailure {
       return { kind: "noRights" };
     }
     if (err.description === ERR_CHAT_NOT_FOUND) return { kind: "chatGone" };
-    // Nothing left to unpin: the message is gone or already unpinned — an
-    // admin got there first, or a retry that had actually succeeded.
-    if (ERR_NOOP_UNPIN.some((d) => err.description.includes(d))) {
+    // The message is not pinned right now — either Telegram's auto-pin has
+    // not propagated yet, or an admin already unpinned it.
+    if (err.description.includes(ERR_NOT_PINNED)) {
+      return { kind: "notPinned" };
+    }
+    // The message itself is gone or invalid; retrying cannot help.
+    if (err.description.includes(ERR_MESSAGE_ID_INVALID)) {
       return { kind: "alreadyDone" };
     }
   }
@@ -209,6 +221,7 @@ async function unpinWithRetry(
 ): Promise<void> {
   let target = chatId;
   let migrated = false;
+  let notPinnedAttempt = 0;
   for (;;) {
     try {
       await withRetry(() => ctx.api.unpinChatMessage(target, messageId));
@@ -233,6 +246,7 @@ async function unpinWithRetry(
           console.error(`failed to persist migration ${target} -> ${failure.newId}: ${e}`);
         }
         migrated = true;
+        notPinnedAttempt = 0;
         target = failure.newId;
         continue;
       }
@@ -254,6 +268,19 @@ async function unpinWithRetry(
           console.error(`failed to persist disable for chat ${target}: ${e}`);
         }
         console.warn(`chat ${target} not found while unpinning; disabled`);
+        return;
+      }
+      if (failure.kind === "notPinned") {
+        const delay = NOT_PINNED_BACKOFF_MS[notPinnedAttempt];
+        if (delay !== undefined) {
+          notPinnedAttempt += 1;
+          console.debug(
+            `message ${messageId} in chat ${target} not yet pinned; retrying in ${delay}ms`,
+          );
+          await new Promise<void>((resolve) => setTimeout(() => resolve(), delay));
+          continue;
+        }
+        console.debug(`message ${messageId} in chat ${target} is not pinned`);
         return;
       }
       if (failure.kind === "alreadyDone") {

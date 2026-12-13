@@ -110,12 +110,12 @@ describe("unpin failure classification", () => {
     expect(classify(apiError("Bad Request: chat not found"))).toEqual({
       kind: "chatGone",
     });
-    // The two shapes of "there is nothing pinned any more".
+    // Invalid message vs. not-yet-pinned (which may race Telegram's auto-pin).
     expect(classify(apiError("Bad Request: MESSAGE_ID_INVALID"))).toEqual({
       kind: "alreadyDone",
     });
     expect(classify(apiError("Bad Request: message to unpin not found"))).toEqual({
-      kind: "alreadyDone",
+      kind: "notPinned",
     });
     // An unrelated failure must not pass for a completed unpin; network
     // failures surface here only after withRetry exhausted its budget.
@@ -331,6 +331,43 @@ describe("auto-unpin", () => {
       await autoUnpin(ctx, { DB: db } as unknown as Env);
       expect(rows.has(OLD_ID), desc).toBe(false);
     }
+  });
+
+  it("retries after a delay when unpin races Telegram's auto-pin", async () => {
+    vi.useFakeTimers();
+    const { db, rows } = fakeD1();
+    await insert(db, OLD_ID);
+    const { ctx, unpin } = forwardIn(OLD_ID, [
+      apiError("Bad Request: message to unpin not found"),
+      apiError("Bad Request: message to unpin not found"),
+    ]);
+    const pending = autoUnpin(ctx, { DB: db } as unknown as Env);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(unpin).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); // 1000ms elapsed
+    expect(unpin).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(unpin).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1); // 2000ms elapsed
+    await pending;
+    expect(unpin).toHaveBeenCalledTimes(3);
+    expect(rows.has(OLD_ID)).toBe(true);
+  });
+
+  it("gives up cleanly when message to unpin not found persists past retries", async () => {
+    vi.useFakeTimers();
+    const { db, rows } = fakeD1();
+    await insert(db, OLD_ID);
+    const { ctx, unpin } = forwardIn(OLD_ID, [
+      apiError("Bad Request: message to unpin not found"),
+      apiError("Bad Request: message to unpin not found"),
+      apiError("Bad Request: message to unpin not found"),
+    ]);
+    const pending = autoUnpin(ctx, { DB: db } as unknown as Env);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await pending;
+    expect(unpin).toHaveBeenCalledTimes(3);
+    expect(rows.has(OLD_ID)).toBe(true);
   });
 });
 
