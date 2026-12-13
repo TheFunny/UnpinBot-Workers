@@ -104,6 +104,8 @@ describe("unpin failure classification", () => {
     for (const description of [
       "Bad Request: not enough rights to pin a message",
       "Bad Request: not enough rights to manage pinned messages in the chat",
+      "Bad Request: not enough rights to manage pinned messages",
+      "Bad Request: CHAT_ADMIN_REQUIRED",
     ]) {
       expect(classify(apiError(description))).toEqual({ kind: "noRights" });
     }
@@ -323,6 +325,7 @@ describe("auto-unpin", () => {
   it("disables the chat when unpin reports missing rights or chat gone", async () => {
     for (const desc of [
       "Bad Request: not enough rights to manage pinned messages in the chat",
+      "Bad Request: CHAT_ADMIN_REQUIRED",
       "Bad Request: chat not found",
     ]) {
       const { db, rows } = fakeD1();

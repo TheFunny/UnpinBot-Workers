@@ -36,12 +36,13 @@ const TRANSIENT_API_ERRORS = [
   "Service Unavailable",
 ];
 
-// Exact Bot API descriptions, mirrored from the Rust release's teloxide
-// ApiError variants (teloxide-core/src/errors.rs) so the failure
-// classification carries over verbatim.
+// Substrings matched against Bot API error descriptions so phrasing
+// variations and raw MTProto codes like CHAT_ADMIN_REQUIRED still classify
+// as revoked pin rights.
 const ERR_NOT_ENOUGH_RIGHTS = [
-  "Bad Request: not enough rights to pin a message",
-  "Bad Request: not enough rights to manage pinned messages in the chat",
+  "not enough rights to pin a message",
+  "not enough rights to manage pinned messages",
+  "CHAT_ADMIN_REQUIRED",
 ];
 const ERR_CHAT_NOT_FOUND = "Bad Request: chat not found";
 const ERR_MESSAGE_ID_INVALID = "Bad Request: MESSAGE_ID_INVALID";
@@ -179,7 +180,7 @@ export function classify(err: unknown): UnpinFailure {
   if (err instanceof GrammyError) {
     const newId = err.parameters?.migrate_to_chat_id;
     if (typeof newId === "number") return { kind: "migrated", newId };
-    if (ERR_NOT_ENOUGH_RIGHTS.includes(err.description)) {
+    if (ERR_NOT_ENOUGH_RIGHTS.some((d) => err.description.includes(d))) {
       return { kind: "noRights" };
     }
     if (err.description === ERR_CHAT_NOT_FOUND) return { kind: "chatGone" };
